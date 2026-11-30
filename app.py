@@ -12,175 +12,201 @@ st.set_page_config(
     layout="wide"
 )
 
-# Initialize feed
+# Initialize feed once per Streamlit session
 if "feed" not in st.session_state:
     st.session_state.feed = DeltaFeed()
 
 feed = st.session_state.feed
 
-# Header
+
+# Start feed
 st.title("📈 Delta Smart Trader")
-st.caption("Delta Exchange India | Live Market Dashboard | Paper Trading")
+st.caption("Delta Exchange India | Live Market Dashboard")
 
-# Controls
-col1, col2 = st.columns(2)
+if st.button("▶ Start Market Feed"):
+    feed.start()
+    st.success("Market feed started.")
 
-with col1:
-    if st.button("▶ Start Market Feed", use_container_width=True):
-        feed.start()
-        st.rerun()
 
-with col2:
-    if st.button("🔄 Refresh Dashboard", use_container_width=True):
-        st.rerun()
+# Automatically redraw this dashboard every second
+@st.fragment(run_every="1s")
+def live_dashboard():
 
-# Feed status
-status = feed.get_status()
-snapshot = feed.snapshot()
+    status = feed.get_status()
+    snapshot = feed.snapshot()
 
-st.divider()
+    st.divider()
+    st.subheader("Connection Status")
 
-a, b, c = st.columns(3)
+    a, b, c = st.columns(3)
 
-a.metric(
-    "WebSocket",
-    "Connected" if status["connected"] else "Disconnected"
-)
+    a.metric(
+        "WebSocket",
+        "Connected" if status["connected"] else "Disconnected"
+    )
 
-b.metric(
-    "Subscription",
-    "Confirmed" if status["subscribed"] else "Pending"
-)
+    b.metric(
+        "Subscription",
+        "Confirmed" if status["subscribed"] else "Pending"
+    )
 
-c.metric("Configured Symbols", len(SYMBOLS))
+    c.metric("Instruments", len(SYMBOLS))
 
-# Extract candle and ticker messages
-candles = {}
-tickers = {}
+    # Separate candle and ticker messages
+    candles = {}
+    tickers = {}
 
-for key, message in snapshot.items():
-    if "candlestick" in key:
-        symbol = message.get("sy") or message.get("symbol")
-        if symbol:
-            candles[symbol] = message
+    for key, message in snapshot.items():
 
-    elif "ticker" in key:
-        symbol = message.get("sy") or message.get("symbol")
-        if symbol:
-            tickers[symbol] = message
+        if "candlestick" in key:
+            symbol = message.get("sy") or message.get("symbol")
+            if symbol:
+                candles[symbol] = message
 
-st.divider()
+        elif "ticker" in key:
+            symbol = message.get("sy") or message.get("symbol")
+            if symbol:
+                tickers[symbol] = message
 
-# Market cards
-st.subheader("💹 Live Market Overview")
+    # Market overview
+    st.subheader("💹 Live Market Prices")
 
-cards = st.columns(3)
+    cards = st.columns(3)
 
-for index, symbol in enumerate(SYMBOLS):
-    candle = candles.get(symbol, {})
+    for index, symbol in enumerate(SYMBOLS):
 
-    with cards[index]:
-        st.markdown(f"### {symbol}")
+        candle = candles.get(symbol, {})
 
-        if candle:
-            close = candle.get("c")
-            open_price = candle.get("o")
+        with cards[index]:
 
-            if close is not None:
-                st.metric(
-                    "Latest Candle Close",
-                    f"{float(close):,.2f}",
-                    delta=(
-                        f"{float(close) - float(open_price):+,.2f}"
-                        if open_price is not None else None
+            st.markdown(f"### {symbol}")
+
+            if candle:
+
+                close = candle.get("c")
+                open_price = candle.get("o")
+
+                if close is not None:
+
+                    change = None
+
+                    if open_price is not None:
+                        change = (
+                            float(close) - float(open_price)
+                        )
+
+                    st.metric(
+                        "Latest Candle Close",
+                        f"{float(close):,.2f}",
+                        delta=(
+                            f"{change:+,.2f}"
+                            if change is not None else None
+                        )
                     )
+
+                st.caption(
+                    f"Timeframe: {candle.get('res', 'N/A')}"
                 )
 
-            st.caption(
-                f"Timeframe: {candle.get('res', 'N/A')}"
-            )
-        else:
-            st.info("Waiting for candle data...")
+                st.caption(
+                    f"Volume: {candle.get('v', 'N/A')}"
+                )
 
-# Candle table
-st.divider()
-st.subheader("📊 Market Candle Data")
+            else:
+                st.info("Waiting for candle data...")
 
-rows = []
+    # Candle table
+    st.divider()
+    st.subheader("📊 Candle Data")
 
-for symbol in SYMBOLS:
-    candle = candles.get(symbol)
+    rows = []
 
-    if candle:
-        rows.append({
+    for symbol in SYMBOLS:
+
+        candle = candles.get(symbol)
+
+        if candle:
+
+            rows.append({
+                "Symbol": symbol,
+                "Open": candle.get("o"),
+                "High": candle.get("h"),
+                "Low": candle.get("l"),
+                "Close": candle.get("c"),
+                "Volume": candle.get("v"),
+                "Timeframe": candle.get("res")
+            })
+
+    if rows:
+
+        st.dataframe(
+            pd.DataFrame(rows),
+            use_container_width=True,
+            hide_index=True
+        )
+
+    else:
+        st.info("Waiting for candle messages...")
+
+    # Ticker information
+    st.divider()
+    st.subheader("📡 Ticker Information")
+
+    ticker_rows = []
+
+    for symbol, ticker in tickers.items():
+
+        ticker_rows.append({
             "Symbol": symbol,
-            "Open": candle.get("o"),
-            "High": candle.get("h"),
-            "Low": candle.get("l"),
-            "Close": candle.get("c"),
-            "Volume": candle.get("v"),
-            "Timeframe": candle.get("res")
+            "Market Field (m)": ticker.get("m"),
+            "24h Change Field": ticker.get("m24hc")
         })
 
-if rows:
-    df = pd.DataFrame(rows)
-    st.dataframe(df, use_container_width=True, hide_index=True)
-else:
-    st.info("No candle data received yet.")
+    if ticker_rows:
 
-# Ticker details
-st.divider()
-st.subheader("📡 Ticker Information")
+        st.dataframe(
+            pd.DataFrame(ticker_rows),
+            use_container_width=True,
+            hide_index=True
+        )
 
-ticker_rows = []
+    else:
+        st.info("Waiting for ticker messages...")
 
-for symbol, ticker in tickers.items():
-    ticker_rows.append({
-        "Symbol": symbol,
-        "Ticker Type": ticker.get("type"),
-        "Market Field (m)": (
-            ticker.get("m")
-            or (
-                ticker.get("d", [{}])[0].get("m")
-                if isinstance(ticker.get("d"), list)
-                and ticker.get("d") else None
+    # Feed diagnostics
+    st.divider()
+    st.subheader("🔧 Feed Diagnostics")
+
+    last_message = status.get("last_message_at")
+
+    if last_message:
+
+        st.write(
+            "Last message:",
+            datetime.fromtimestamp(last_message).strftime(
+                "%d-%m-%Y %H:%M:%S"
             )
-        ),
-        "24h Change Field": ticker.get("m24hc")
-    })
+        )
 
-if ticker_rows:
-    st.dataframe(
-        pd.DataFrame(ticker_rows),
-        use_container_width=True,
-        hide_index=True
-    )
-else:
-    st.info("Waiting for ticker information.")
+    else:
+        st.write("No messages received yet.")
 
-# Diagnostics
-st.divider()
-st.subheader("🔧 Feed Diagnostics")
-
-last_message = status.get("last_message_at")
-
-if last_message:
     st.write(
-        "Last message received:",
-        datetime.fromtimestamp(last_message).strftime("%d-%m-%Y %H:%M:%S")
+        "Symbols received:",
+        status["symbols_received"]
     )
-else:
-    st.write("No messages received yet.")
 
-st.write("Symbols received:", status["symbols_received"])
+    if status["errors"]:
+        st.error(
+            "Latest feed error: " + status["errors"][-1]
+        )
 
-if status["errors"]:
-    st.error("Latest feed error: " + status["errors"][-1])
+    with st.expander("View Raw Delta Messages"):
+        st.json(snapshot)
 
-with st.expander("View Raw Delta Messages"):
-    st.json(snapshot)
+    st.caption(
+        "Paper trading only | Live order execution disabled"
+    )
 
-st.caption(
-    "Research and paper trading only. "
-    "Live order execution is disabled."
-)
+
+live_dashboard()
