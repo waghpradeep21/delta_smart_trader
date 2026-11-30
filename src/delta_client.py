@@ -13,6 +13,7 @@ class DeltaFeed:
         self.latest = {}
         self.errors = []
         self.connected = False
+        self.subscribed = False
         self.thread = None
         self.lock = threading.Lock()
         self.last_message_at = None
@@ -25,17 +26,15 @@ class DeltaFeed:
             timeout=15
         )
         response.raise_for_status()
-        data = response.json()
-        return data.get("result", [])
+        return response.json().get("result", [])
 
     def check_symbols(self):
-        products = self.products()
         live = {
             p.get("symbol")
-            for p in products
+            for p in self.products()
             if p.get("state") == "live"
         }
-        return {symbol: symbol in live for symbol in SYMBOLS}
+        return {s: s in live for s in SYMBOLS}
 
     def start(self):
         if self.thread and self.thread.is_alive():
@@ -48,38 +47,48 @@ class DeltaFeed:
                 try:
                     def opened(ws):
                         self.connected = True
+                        self.subscribed = False
 
-                        # IMPORTANT: Delta uses candlestick_5m,
-                        # not candlesticks_5m.
-                        channel = f"candlestick_{RESOLUTION}"
-
-                        payload = {
+                        ws.send(json.dumps({
                             "type": "subscribe",
                             "payload": {
                                 "channels": [
                                     {
-                                        "name": channel,
+                                        "name": "ticker",
+                                        "symbols": SYMBOLS
+                                    },
+                                    {
+                                        "name": f"candlestick_{RESOLUTION}",
                                         "symbols": SYMBOLS
                                     }
                                 ]
                             }
-                        }
-
-                        ws.send(json.dumps(payload))
+                        }))
 
                     def message(ws, raw):
                         try:
                             data = json.loads(raw)
+                            msg_type = data.get("type", "")
 
-                            symbol = (
-                                data.get("sy")
-                                or data.get("symbol")
-                            )
+                            with self.lock:
+                                self.last_message_at = time.time()
 
-                            if symbol:
-                                with self.lock:
-                                    self.latest[symbol] = data
-                                    self.last_message_at = time.time()
+                                if msg_type == "subscriptions":
+                                    self.subscribed = True
+
+                                elif msg_type in ("error", "reject"):
+                                    self.errors.append(str(data))
+
+                                else:
+                                    symbol = (
+                                        data.get("sy")
+                                        or data.get("symbol")
+                                    )
+
+                                    if symbol:
+                                        self.latest[
+                                            f"{symbol}_{msg_type}"
+                                        ] = data
 
                         except Exception as exc:
                             with self.lock:
@@ -91,6 +100,7 @@ class DeltaFeed:
 
                     def closed(ws, *args):
                         self.connected = False
+                        self.subscribed = False
 
                     app = websocket.WebSocketApp(
                         WS_URL,
@@ -110,6 +120,7 @@ class DeltaFeed:
                         self.errors.append(str(exc))
 
                 self.connected = False
+                self.subscribed = False
 
                 if self.running:
                     time.sleep(5)
@@ -128,6 +139,7 @@ class DeltaFeed:
         with self.lock:
             return {
                 "connected": self.connected,
+                "subscribed": self.subscribed,
                 "last_message_at": self.last_message_at,
                 "errors": self.errors[-5:],
                 "symbols_received": list(self.latest.keys())
@@ -136,3 +148,4 @@ class DeltaFeed:
     def stop(self):
         self.running = False
         self.connected = False
+        self.subscribed = False
